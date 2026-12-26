@@ -217,6 +217,33 @@
       font-size: 12px;
       cursor: pointer;
     }
+    .diag-banner {
+      margin: 8px 16px 0;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(248, 113, 113, 0.7);
+      background: rgba(127, 29, 29, 0.35);
+      color: #fecaca;
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .diag-banner.ok {
+      border-color: rgba(0, 255, 255, 0.45);
+      background: rgba(0, 56, 75, 0.45);
+      color: #b8f5ff;
+    }
+    .diag-banner button {
+      background: none;
+      border: 1px solid currentColor;
+      color: inherit;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
     .messages {
       flex: 1;
       padding: 16px;
@@ -373,7 +400,7 @@
     <section class="chat-main">
       <header class="chat-header">
         <div>
-          <h1 id="roomTitle" style="font-size:17px;color:#00ffff;">#general</h1>
+          <h1 id="roomTitle" style="font-size:17px;color:#00ffff;">Chat</h1>
           <small id="userLabel" style="color:#9ec8dc;">Connected</small>
         </div>
         <div class="header-actions">
@@ -382,6 +409,11 @@
           <button class="small-btn" id="logoutBtn">Logout</button>
         </div>
       </header>
+
+      <div class="diag-banner ok hidden" id="diagBanner">
+        <span id="diagText">Listener ready</span>
+        <button type="button" id="diagClearBtn">Hide</button>
+      </div>
 
       <div class="messages" id="messages"></div>
       <div class="typing-bar" id="typingBar"></div>
@@ -469,11 +501,13 @@
     const lockMsg = document.getElementById("lockMsg");
     const resetPinModal = document.getElementById("resetPinModal");
     const soundToggleBtn = document.getElementById("soundToggleBtn");
+    const diagBanner = document.getElementById("diagBanner");
+    const diagText = document.getElementById("diagText");
 
     let currentUser = null;
-    let currentRoomId = "general";
-    let rooms = ["general"];
-    let unreadCounts = { general: 0 };
+    let currentRoomId = "chat";
+    let rooms = ["chat"];
+    let unreadCounts = { chat: 0 };
     let unsubscribeMsgs = null;
     let unsubscribeStatus = null;
     let unsubscribeTyping = null;
@@ -487,9 +521,27 @@
     const IDLE_MS = 3 * 60 * 1000;
     const MAX_PIN_ATTEMPTS = 5;
     const LOCKOUT_MS = 60 * 1000;
-    const MAX_MEDIA_CHARS = 520000; // stays under Firestore 1MB doc limit
+    const MAX_MEDIA_CHARS = 520000;
 
     const setStatus = (t) => { statusBox.textContent = t; };
+    const formatRoomLabel = (roomId) => (roomId === "chat" ? "Chat" : `#${roomId}`);
+
+    function showDiag(msg, isError = true) {
+      diagBanner.classList.remove("hidden");
+      diagBanner.classList.toggle("ok", !isError);
+      diagText.textContent = msg;
+    }
+
+    document.getElementById("diagClearBtn").addEventListener("click", () => {
+      diagBanner.classList.add("hidden");
+    });
+
+    window.addEventListener("error", (e) => {
+      showDiag(`JS Error: ${e.message} (line ${e.lineno})`, true);
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      showDiag(`Promise Error: ${e.reason?.message || e.reason || "unknown"}`, true);
+    });
 
     function playBeep() {
       if (!soundEnabled) return;
@@ -571,7 +623,7 @@
         const count = unreadCounts[r] || 0;
         return `
           <div class="room-item ${r === currentRoomId ? "active" : ""}" data-room="${escapeHtml(r)}">
-            <span>#${escapeHtml(r)}</span>
+            <span>${escapeHtml(formatRoomLabel(r))}</span>
             ${count ? `<span class="badge">${count}</span>` : ""}
           </div>
         `;
@@ -584,7 +636,7 @@
     function switchRoom(roomId) {
       currentRoomId = roomId;
       unreadCounts[roomId] = 0;
-      roomTitle.textContent = `#${roomId}`;
+      roomTitle.textContent = formatRoomLabel(roomId);
       renderRooms();
       startMessageListener();
     }
@@ -612,6 +664,7 @@
     function showChat(userObj) {
       currentUser = userObj;
       userLabel.textContent = `@${userObj.username}`;
+      roomTitle.textContent = formatRoomLabel(currentRoomId);
       authWrapper.classList.add("hidden");
       chatShell.classList.remove("hidden");
       renderRooms();
@@ -629,61 +682,78 @@
         orderBy("createdAt", "desc"),
         limit(50)
       );
-      unsubscribeMsgs = onSnapshot(q, (snap) => {
-        const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() })).reverse();
-        if (initialLoadDone && snap.docChanges().some((c) => c.type === "added")) {
-          const added = snap.docChanges().find((c) => c.type === "added")?.doc.data();
-          if (added && added.senderUid !== currentUser?.uid) {
-            playBeep();
-            if (document.hidden) unreadCounts[currentRoomId] = (unreadCounts[currentRoomId] || 0) + 1;
-            renderRooms();
+      unsubscribeMsgs = onSnapshot(
+        q,
+        (snap) => {
+          showDiag(`${formatRoomLabel(currentRoomId)} synced (${snap.size} msgs)`, false);
+          const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() })).reverse();
+          if (initialLoadDone && snap.docChanges().some((c) => c.type === "added")) {
+            const added = snap.docChanges().find((c) => c.type === "added")?.doc.data();
+            if (added && added.senderUid !== currentUser?.uid) {
+              playBeep();
+              if (document.hidden) unreadCounts[currentRoomId] = (unreadCounts[currentRoomId] || 0) + 1;
+              renderRooms();
+            }
           }
-        }
-        initialLoadDone = true;
+          initialLoadDone = true;
 
-        messagesEl.innerHTML = docs.map((m) => {
-          const mine = currentUser && m.senderUid === currentUser.uid;
-          const time = m.createdAt?.toDate ? m.createdAt.toDate().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-          const readers = Array.isArray(m.readBy) ? m.readBy.filter((u) => u !== m.senderUid) : [];
-          const receipt = mine ? (readers.length ? `Seen (${readers.length})` : "Sent") : "";
-          let body = `<div>${escapeHtml(m.text || "")}${m.edited ? " <small style='color:#7ec8e3;'>(edited)</small>" : ""}</div>`;
-          if (m.mediaData && m.mediaType === "image") body += `<img src="${m.mediaData}" alt="image" />`;
-          else if (m.mediaData && m.mediaType === "audio") body += `<audio controls src="${m.mediaData}"></audio>`;
+          messagesEl.innerHTML = docs.map((m) => {
+            const mine = currentUser && m.senderUid === currentUser.uid;
+            const time = m.createdAt?.toDate ? m.createdAt.toDate().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+            const readers = Array.isArray(m.readBy) ? m.readBy.filter((u) => u !== m.senderUid) : [];
+            const receipt = mine ? (readers.length ? `Seen (${readers.length})` : "Sent") : "";
+            let body = `<div>${escapeHtml(m.text || "")}${m.edited ? " <small style='color:#7ec8e3;'>(edited)</small>" : ""}</div>`;
+            if (m.mediaData && m.mediaType === "image") body += `<img src="${m.mediaData}" alt="image" />`;
+            else if (m.mediaData && m.mediaType === "audio") body += `<audio controls src="${m.mediaData}"></audio>`;
 
-          return `
-            <div class="msg ${mine ? "mine" : ""}">
-              <div class="meta"><span>@${escapeHtml(m.senderName || "user")}</span><span>${time}</span><span>${receipt}</span></div>
-              ${body}
-              ${mine ? `<div class="actions"><button data-edit="${m.id}">Edit</button><button data-del="${m.id}">Delete</button></div>` : ""}
-            </div>
-          `;
-        }).join("");
-        messagesEl.scrollTop = messagesEl.scrollHeight;
+            return `
+              <div class="msg ${mine ? "mine" : ""}">
+                <div class="meta"><span>@${escapeHtml(m.senderName || "user")}</span><span>${time}</span><span>${receipt}</span></div>
+                ${body}
+                ${mine ? `<div class="actions"><button data-edit="${m.id}">Edit</button><button data-del="${m.id}">Delete</button></div>` : ""}
+              </div>
+            `;
+          }).join("");
+          messagesEl.scrollTop = messagesEl.scrollHeight;
 
-        docs.forEach((d) => {
-          if (currentUser && d.senderUid !== currentUser.uid && !(d.readBy || []).includes(currentUser.uid)) {
-            updateDoc(doc(db, "kone_messages", d.id), {
-              readBy: [...(d.readBy || []), currentUser.uid]
-            }).catch(() => {});
-          }
-        });
-
-        messagesEl.querySelectorAll("[data-edit]").forEach((btn) => {
-          btn.addEventListener("click", async () => {
-            const id = btn.dataset.edit;
-            const current = docs.find((x) => x.id === id);
-            const nextText = prompt("Edit message:", current?.text || "");
-            if (nextText && nextText.trim()) {
-              await updateDoc(doc(db, "kone_messages", id), { text: nextText.trim(), edited: true });
+          docs.forEach((d) => {
+            if (currentUser && d.senderUid !== currentUser.uid && !(d.readBy || []).includes(currentUser.uid)) {
+              updateDoc(doc(db, "kone_messages", d.id), {
+                readBy: [...(d.readBy || []), currentUser.uid]
+              }).catch((err) => showDiag(`Read receipt error: ${err.message}`, true));
             }
           });
-        });
-        messagesEl.querySelectorAll("[data-del]").forEach((btn) => {
-          btn.addEventListener("click", async () => {
-            if (confirm("Delete this message?")) await deleteDoc(doc(db, "kone_messages", btn.dataset.del));
+
+          messagesEl.querySelectorAll("[data-edit]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const id = btn.dataset.edit;
+              const current = docs.find((x) => x.id === id);
+              const nextText = prompt("Edit message:", current?.text || "");
+              if (nextText && nextText.trim()) {
+                try {
+                  await updateDoc(doc(db, "kone_messages", id), { text: nextText.trim(), edited: true });
+                } catch (err) {
+                  showDiag(`Edit error: ${err.message}`, true);
+                }
+              }
+            });
           });
-        });
-      });
+          messagesEl.querySelectorAll("[data-del]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              if (confirm("Delete this message?")) {
+                try {
+                  await deleteDoc(doc(db, "kone_messages", btn.dataset.del));
+                } catch (err) {
+                  showDiag(`Delete error: ${err.message}`, true);
+                }
+              }
+            });
+          });
+        },
+        (err) => {
+          showDiag(`Firestore Listener Error [${err.code || "err"}]: ${err.message}`, true);
+        }
+      );
     }
 
     function startPresenceAndTyping(userObj) {
@@ -717,6 +787,10 @@
       }).catch(() => {});
     }
 
+    msgInput.addEventListener("focus", () => {
+      showDiag(`Input focused in ${formatRoomLabel(currentRoomId)} as @${currentUser?.username || "guest"}`, false);
+    });
+
     msgInput.addEventListener("input", () => {
       setTyping(true);
       clearTimeout(typingTimer);
@@ -727,13 +801,17 @@
       const raw = document.getElementById("dmUsernameInput").value.trim().toLowerCase().replace(/^@/, "");
       if (!raw || !currentUser) return;
       let targetRoom = raw;
-      const unameSnap = await getDoc(doc(db, "kone_usernames", raw));
-      if (unameSnap.exists()) {
-        const otherUid = unameSnap.data().uid;
-        targetRoom = "dm_" + [currentUser.uid, otherUid].sort().join("_");
+      try {
+        const unameSnap = await getDoc(doc(db, "kone_usernames", raw));
+        if (unameSnap.exists()) {
+          const otherUid = unameSnap.data().uid;
+          targetRoom = "dm_" + [currentUser.uid, otherUid].sort().join("_");
+        }
+        if (!rooms.includes(targetRoom)) rooms.push(targetRoom);
+        switchRoom(targetRoom);
+      } catch (err) {
+        showDiag(`Room error: ${err.message}`, true);
       }
-      if (!rooms.includes(targetRoom)) rooms.push(targetRoom);
-      switchRoom(targetRoom);
     });
 
     document.getElementById("toRegister").addEventListener("click", () => {
@@ -825,21 +903,29 @@
 
     msgForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!currentUser) return;
+      if (!currentUser) {
+        showDiag("Send blocked: currentUser is null (re-login required).", true);
+        return;
+      }
       const text = msgInput.value.trim();
       if (!text) return;
       msgInput.value = "";
       clearTimeout(typingTimer);
       await setTyping(false);
 
-      await addDoc(collection(db, "kone_messages"), {
-        roomId: currentRoomId,
-        senderUid: currentUser.uid,
-        senderName: currentUser.username,
-        text,
-        readBy: [currentUser.uid],
-        createdAt: serverTimestamp()
-      });
+      try {
+        await addDoc(collection(db, "kone_messages"), {
+          roomId: currentRoomId,
+          senderUid: currentUser.uid,
+          senderName: currentUser.username,
+          text,
+          readBy: [currentUser.uid],
+          createdAt: serverTimestamp()
+        });
+        showDiag("Sent.", false);
+      } catch (err) {
+        showDiag(`Send Error [${err.code || "err"}]: ${err.message}`, true);
+      }
     });
 
     // Compressed photo (0 budget)
@@ -859,8 +945,9 @@
           readBy: [currentUser.uid],
           createdAt: serverTimestamp()
         });
+        showDiag("Photo sent.", false);
       } catch (err) {
-        alert(err.message);
+        showDiag(`Photo Error: ${err.message}`, true);
       }
       imageInput.value = "";
     });
@@ -869,32 +956,37 @@
     voiceBtn.addEventListener("click", async () => {
       if (!currentUser) return;
       if (!mediaRecorder || mediaRecorder.state === "inactive") {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        audioChunks = [];
-        mediaRecorder = new MediaRecorder(stream);
-        mediaRecorder.ondataavailable = (ev) => audioChunks.push(ev.data);
-        mediaRecorder.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(audioChunks, { type: "audio/webm" });
-          try {
-            const mediaData = await blobToDataUrl(blob);
-            await addDoc(collection(db, "kone_messages"), {
-              roomId: currentRoomId,
-              senderUid: currentUser.uid,
-              senderName: currentUser.username,
-              text: "",
-              mediaData,
-              mediaType: "audio",
-              readBy: [currentUser.uid],
-              createdAt: serverTimestamp()
-            });
-          } catch (err) {
-            alert(err.message);
-          }
-        };
-        mediaRecorder.start();
-        voiceBtn.textContent = "Stop";
-        voiceBtn.classList.add("recording");
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          audioChunks = [];
+          mediaRecorder = new MediaRecorder(stream);
+          mediaRecorder.ondataavailable = (ev) => audioChunks.push(ev.data);
+          mediaRecorder.onstop = async () => {
+            stream.getTracks().forEach((t) => t.stop());
+            const blob = new Blob(audioChunks, { type: "audio/webm" });
+            try {
+              const mediaData = await blobToDataUrl(blob);
+              await addDoc(collection(db, "kone_messages"), {
+                roomId: currentRoomId,
+                senderUid: currentUser.uid,
+                senderName: currentUser.username,
+                text: "",
+                mediaData,
+                mediaType: "audio",
+                readBy: [currentUser.uid],
+                createdAt: serverTimestamp()
+              });
+              showDiag("Voice note sent.", false);
+            } catch (err) {
+              showDiag(`Voice Error: ${err.message}`, true);
+            }
+          };
+          mediaRecorder.start();
+          voiceBtn.textContent = "Stop";
+          voiceBtn.classList.add("recording");
+        } catch (err) {
+          showDiag(`Mic Error: ${err.message}`, true);
+        }
       } else {
         mediaRecorder.stop();
         voiceBtn.textContent = "Voice";
